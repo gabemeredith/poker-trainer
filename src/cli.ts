@@ -47,8 +47,23 @@ import {
 } from "./coach/report.js";
 import { REGISTRY } from "./drills/index.js";
 import { renderReport, renderStats } from "./ui/render.js";
+import { renderSplash, type SplashStatus } from "./ui/splash.js";
 
 const APP_NAME = "♠ poker-trainer ♥";
+
+/** Snapshot of the player's progress for the splash greeting. */
+function splashStatus(profile: PlayerProfile): SplashStatus {
+  const attempts = CONCEPT_IDS.reduce(
+    (sum, id) => sum + profile.concepts[id].attempts,
+    0,
+  );
+  return {
+    level: level(profile.xp),
+    xp: profile.xp,
+    streak: profile.streak.current,
+    isNewPlayer: attempts === 0,
+  };
+}
 
 // --- non-interactive demo --------------------------------------------------
 
@@ -231,9 +246,8 @@ async function interactive(): Promise<void> {
   let profile = loadProfile(path, Date.now());
   const rng = makeRng(Date.now() % 2 ** 31);
 
-  intro(
-    `${APP_NAME}  ${pc.dim(`Level ${level(profile.xp)} · ${profile.xp} XP · streak ${profile.streak.current}`)}`,
-  );
+  console.log(renderSplash(splashStatus(profile)));
+  intro(APP_NAME);
 
   let running = true;
   while (running) {
@@ -243,6 +257,7 @@ async function interactive(): Promise<void> {
         { value: "quick", label: "Quick session (adaptive)" },
         { value: "practice", label: "Practice one concept" },
         { value: "stats", label: "View stats" },
+        { value: "help", label: "How it works" },
         { value: "reset", label: "Reset progress" },
         { value: "quit", label: "Quit" },
       ],
@@ -264,6 +279,9 @@ async function interactive(): Promise<void> {
         console.log("");
         console.log(renderStats(profile));
         break;
+      case "help":
+        console.log(renderSplash(splashStatus(profile)));
+        break;
       case "reset": {
         const fresh = await resetProgress(path);
         if (fresh) profile = fresh;
@@ -281,6 +299,10 @@ async function interactive(): Promise<void> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log(renderSplash());
+    process.exit(0);
+  }
   if (argv.includes("--demo")) {
     runDemo();
     process.exit(0);
