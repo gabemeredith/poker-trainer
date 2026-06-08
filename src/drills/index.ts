@@ -4,8 +4,12 @@
 
 import type { ConceptId } from "../coach/concepts.js";
 import type { Drill, DrillRegistry } from "../coach/drill.js";
+import { betSizingDrill } from "./betSizing.js";
+import { bluffCatchDrill } from "./bluffCatch.js";
+import { bluffingDrill } from "./bluffing.js";
 import { decisionDrill } from "./decision.js";
 import { equityOutsDrill } from "./equityOuts.js";
+import { impliedOddsDrill } from "./impliedOdds.js";
 import { potOddsDrill } from "./potOdds.js";
 import { preflopDrill } from "./preflop.js";
 
@@ -14,6 +18,10 @@ export const REGISTRY: DrillRegistry = {
   "equity-outs": equityOutsDrill,
   decision: decisionDrill,
   preflop: preflopDrill,
+  "bluff-catch": bluffCatchDrill,
+  bluffing: bluffingDrill,
+  "implied-odds": impliedOddsDrill,
+  "bet-sizing": betSizingDrill,
 };
 
 /** All drills as a flat list. */

@@ -77,12 +77,10 @@ export function renderStats(profile: PlayerProfile): string {
   return lines.join("\n");
 }
 
-const CONCEPT_NAME: Record<ConceptId, string> = {
-  "pot-odds": CONCEPTS["pot-odds"].name,
-  "equity-outs": CONCEPTS["equity-outs"].name,
-  decision: CONCEPTS.decision.name,
-  preflop: CONCEPTS.preflop.name,
-};
+/** Display name for each concept, derived so new concepts need no upkeep here. */
+const CONCEPT_NAME = Object.fromEntries(
+  CONCEPT_IDS.map((id) => [id, CONCEPTS[id].name]),
+) as Record<ConceptId, string>;
 
 /** A session report-card string built from a SessionReport. */
 export function renderReport(report: SessionReport): string {

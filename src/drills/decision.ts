@@ -1,33 +1,33 @@
 /**
  * Call/Fold decision drill (concept "decision").
  *
- * A turn spot (4 community cards, one to come): hero holds a draw vs a known
- * villain hand. Pot $P, villain bets $B, so equity needed = B / (P + 2B). We
- * compute hero's TRUE equity with the Monte Carlo engine and the correct play
- * is Call iff trueEquity >= neededEquity. We only keep spots where the decision
- * is clear (|trueEquity - needed| >= MARGIN), resampling otherwise.
+ * Realistic framing: you don't get to see villain's cards — you put them on a
+ * *range* ("top pair or better", "draws and air", …) and decide whether your
+ * equity against that whole range beats the price. We deal hero + a flop or turn
+ * board, put villain on a random range read, compute hero's true equity vs that
+ * range with the Monte Carlo engine, then choose a bet size whose required
+ * equity (B / (P + 2B)) lands clearly on one side of hero's equity — so every
+ * spot has an unambiguous Call or Fold.
  */
 
 import pc from "picocolors";
 
-import {
-  type Card,
-  makeDeck,
-  shuffle,
-} from "../cards/card.js";
+import { type Card, makeDeck, shuffle } from "../cards/card.js";
 import type { Choice, Drill, DrillContext, Question } from "../coach/drill.js";
-import { equity } from "../poker/equity.js";
-import { outs } from "../poker/outs.js";
+import { equityVsRange } from "../poker/equity.js";
+import { evaluate } from "../poker/evaluator.js";
+import { ARCHETYPES, type RangeArchetype, rangeCombos } from "../poker/range.js";
 
-/** Minimum gap between true equity and required equity for a "clear" spot. */
+/** Minimum gap between hero's equity and the required equity for a "clear" spot. */
 export const DECISION_MARGIN = 0.05;
-const EQUITY_ITERATIONS = 4000;
-const MAX_ATTEMPTS = 40;
+const EQUITY_ITERATIONS = 2500;
 
 export interface DecisionTruth {
   hero: Card[];
-  board: Card[]; // 4 cards (turn)
-  villain: Card[];
+  board: Card[]; // 3 (flop) or 4 (turn) cards
+  street: "flop" | "turn";
+  /** The range read villain was put on. */
+  archetype: string;
   pot: number;
   bet: number;
   needed: number;
@@ -35,61 +35,96 @@ export interface DecisionTruth {
   shouldCall: boolean;
 }
 
-const POTS = [100, 120, 150, 200, 80];
-const BET_FRACTIONS = [1 / 3, 1 / 2, 2 / 3, 1];
+const POTS = [60, 80, 100, 120, 150, 200, 240];
+/** Bet sizes as a fraction of pot — quarter pot up through a 2x overbet. */
+const BET_FRACTIONS = [1 / 4, 1 / 3, 1 / 2, 2 / 3, 3 / 4, 1, 5 / 4, 3 / 2, 2];
+
+/** Range reads a betting villain plausibly turns up with, paired with flavor. */
+const READS: { archetype: RangeArchetype; story: string }[] = [
+  { archetype: ARCHETYPES.value!, story: "a tight player who only bets made hands" },
+  { archetype: ARCHETYPES.valueAndDraws!, story: "an aggressive reg betting value and draws" },
+  { archetype: ARCHETYPES.weakAndDraws!, story: "a loose player betting any piece" },
+  { archetype: ARCHETYPES.drawsAndAir!, story: "a habitual bluffer firing draws and air" },
+  { archetype: ARCHETYPES.wide!, story: "an unknown splashing in with a wide range" },
+];
+
+const POSITIONS = ["the BB", "the SB", "the CO", "the button", "UTG"] as const;
 
 function neededEquity(pot: number, bet: number): number {
   return bet / (pot + 2 * bet);
 }
 
-function dealSpot(rng: () => number): { hero: Card[]; board: Card[]; villain: Card[] } {
-  const deck = shuffle(makeDeck(), rng);
-  const hero = [deck[0]!, deck[1]!];
-  const villain = [deck[2]!, deck[3]!];
-  const board = [deck[4]!, deck[5]!, deck[6]!, deck[7]!];
-  return { hero, board, villain };
-}
-
 /**
- * Build a decision question plus truth. Resamples until the spot is clear; falls
- * back to the last sampled spot if the attempt cap is hit (still a valid, if
- * closer, decision).
+ * Build a decision question plus truth. Equity vs the range is computed once;
+ * the bet size is then chosen so the call/fold is clear (gap ≥ DECISION_MARGIN),
+ * with difficulty steering toward closer (harder) or wider (easier) spots.
  */
 export function buildDecisionQuestion(
   rng: () => number,
   difficulty: number,
 ): { question: Question; truth: DecisionTruth } {
-  const pot = POTS[Math.floor(rng() * POTS.length)]!;
-  const betFrac = BET_FRACTIONS[Math.floor(rng() * BET_FRACTIONS.length)]!;
-  const bet = Math.max(5, Math.round((pot * betFrac) / 5) * 5);
-  const needed = neededEquity(pot, bet);
+  const deck = shuffle(makeDeck(), rng);
+  const hero = [deck[0]!, deck[1]!];
+  const street: "flop" | "turn" = rng() < 0.5 ? "flop" : "turn";
+  const boardLen = street === "flop" ? 3 : 4;
+  const board = deck.slice(2, 2 + boardLen);
 
-  let spot = dealSpot(rng);
-  let trueEquity = 0;
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    spot = dealSpot(rng);
-    const result = equity({
-      hero: spot.hero,
-      board: spot.board,
-      villains: [spot.villain],
-      iterations: EQUITY_ITERATIONS,
-      rng,
-    });
-    trueEquity = result.equity;
-    if (Math.abs(trueEquity - needed) >= DECISION_MARGIN) break;
+  // Put villain on a range read; fall back to a wider range if this board
+  // leaves the chosen archetype empty.
+  const read = READS[Math.floor(rng() * READS.length)]!;
+  const dead = [...hero, ...board];
+  let archetype = read.archetype;
+  let range = rangeCombos(archetype, board, dead);
+  if (range.length === 0) {
+    archetype = ARCHETYPES.wide!;
+    range = rangeCombos(archetype, board, dead);
   }
 
-  const shouldCall = trueEquity >= needed;
-  const { hero, board, villain } = spot;
+  const { equity: trueEquity } = equityVsRange({
+    hero,
+    board,
+    range,
+    iterations: EQUITY_ITERATIONS,
+    rng,
+  });
 
+  // Enumerate candidate sizes and keep only those that make the decision clear.
+  const pot = POTS[Math.floor(rng() * POTS.length)]!;
+  const candidates = BET_FRACTIONS.map((frac) => {
+    const bet = Math.max(5, Math.round((pot * frac) / 5) * 5);
+    const needed = neededEquity(pot, bet);
+    return { bet, needed, gap: Math.abs(trueEquity - needed) };
+  }).filter((c) => c.gap >= DECISION_MARGIN);
+
+  // Sort by gap so difficulty can pick a closer (hard) or wider (easy) spot.
+  // The band of required equities (≈17%–40%) is wider than 2·MARGIN, so at
+  // least one clear size always exists for any equity; the fallback is defensive.
+  candidates.sort((a, b) => a.gap - b.gap);
+  const pool = candidates.length > 0
+    ? candidates
+    : BET_FRACTIONS.map((frac) => {
+        const bet = Math.max(5, Math.round((pot * frac) / 5) * 5);
+        const needed = neededEquity(pot, bet);
+        return { bet, needed, gap: Math.abs(trueEquity - needed) };
+      }).sort((a, b) => b.gap - a.gap);
+  // difficulty 0 → widest gap (end of list), 1 → tightest (start). Bias the pick.
+  const idx = Math.min(pool.length - 1, Math.floor((1 - difficulty) * (pool.length - 1) + rng() * 0.999));
+  const chosen = pool[pool.length - 1 - idx] ?? pool[pool.length - 1]!;
+  const { bet, needed } = chosen;
+
+  const shouldCall = trueEquity >= needed;
   const choices: Choice[] = [{ label: "Call" }, { label: "Fold" }];
   const correctIndex = shouldCall ? 0 : 1;
+
+  const position = POSITIONS[Math.floor(rng() * POSITIONS.length)]!;
+  const streetWord = street === "flop" ? "flop — two cards to come" : "turn — one card to come";
 
   const prompt = [
     pc.bold("Call or Fold?"),
     `${pc.bold("Hand:")}  ${colorCards(hero)}`,
-    `${pc.bold("Board:")} ${colorCards(board)} ${pc.dim("(turn — one card to come)")}`,
-    `Villain shows ${colorCards(villain)}.`,
+    `${pc.bold("Board:")} ${colorCards(board)} ${pc.dim(`(${streetWord})`)}`,
+    `${position} bets into you. You read them for ${pc.bold(archetypeLabel(archetype))}.`,
+    pc.dim(`(${read.story})`),
     `Pot is ${pc.cyan(`$${pot}`)}; villain bets ${pc.cyan(`$${bet}`)}.`,
     "",
     "Do you call or fold?",
@@ -106,39 +141,50 @@ export function buildDecisionQuestion(
           ? pc.green("Correct.")
           : `${pc.red("Not quite.")} The right play is ${pc.bold(shouldCall ? "Call" : "Fold")}.`;
 
-      const o = outs(hero, board, villain);
-      const ruleOf2 = o.count * 2;
       const neededPct = Math.round(needed * 100);
       const eqPct = Math.round(trueEquity * 100);
+      const heroHand = evaluate([...hero, ...board]).label;
 
-      // outs() counts cards that flip hero from behind to ahead; if hero is
-      // already ahead it returns 0, so phrase that case as a made hand.
-      const outsLine =
-        o.count > 0
-          ? `Outs to improve to the lead: ${pc.bold(String(o.count))} (${o.cards.map(labelOf).join(" ")}) → rule of 2: ≈ ${ruleOf2}% from the draw.`
-          : trueEquity >= 0.5
-            ? "You're already ahead here — this is a made hand, not a draw."
-            : "No clean outs to take the lead with one card.";
-
-      return [
+      const lines = [
         lead,
-        outsLine,
+        `Your hand right now: ${pc.bold(heroHand)}.`,
+        `Vs their range (${archetypeLabel(archetype)}), the engine puts your equity at ${pc.bold(`${eqPct}%`)}.`,
         `Pot odds: you need B / (P + 2B) = ${bet} / ${pot + 2 * bet} = ${pc.bold(`${neededPct}%`)}.`,
-        `Engine equity: ${pc.bold(`${eqPct}%`)}.`,
         shouldCall
           ? `${eqPct}% ≥ ${neededPct}%, so calling is +EV — ${pc.bold("Call")}.`
           : `${eqPct}% < ${neededPct}%, so you don't have the odds — ${pc.bold("Fold")}.`,
-      ].join("\n");
+      ];
+      if (street === "flop") {
+        lines.push(
+          pc.dim("(Simplified: assumes you realize this equity to showdown.)"),
+        );
+      }
+      return lines.join("\n");
     },
   };
 
   return {
     question,
-    truth: { hero, board, villain, pot, bet, needed, trueEquity, shouldCall },
+    truth: {
+      hero,
+      board,
+      street,
+      archetype: archetype.id,
+      pot,
+      bet,
+      needed,
+      trueEquity,
+      shouldCall,
+    },
   };
 }
 
 // --- small local helpers (avoid importing the UI layer into a drill) ---
+
+/** The player-facing read label, without the trailing "— …" qualifier. */
+function archetypeLabel(a: RangeArchetype): string {
+  return a.label.split(" — ")[0]!;
+}
 
 function labelOf(card: Card): string {
   const RANK: Record<number, string> = {
