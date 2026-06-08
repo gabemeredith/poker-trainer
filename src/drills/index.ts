@@ -12,6 +12,7 @@ import { equityOutsDrill } from "./equityOuts.js";
 import { impliedOddsDrill } from "./impliedOdds.js";
 import { potOddsDrill } from "./potOdds.js";
 import { preflopDrill } from "./preflop.js";
+import { rangeReadingDrill } from "./rangeReading.js";
 
 export const REGISTRY: DrillRegistry = {
   "pot-odds": potOddsDrill,
@@ -22,6 +23,7 @@ export const REGISTRY: DrillRegistry = {
   bluffing: bluffingDrill,
   "implied-odds": impliedOddsDrill,
   "bet-sizing": betSizingDrill,
+  "range-reading": rangeReadingDrill,
 };
 
 /** All drills as a flat list. */

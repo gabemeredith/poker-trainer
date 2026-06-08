@@ -20,12 +20,21 @@ export interface ConceptStat {
   lastSeenAt: number; // epoch ms, 0 if never
 }
 
+/** Best result on the current day's fixed daily challenge. */
+export interface DailyRecord {
+  dayISO: string; // "" if never played
+  best: number; // best score (correct answers) achieved today
+  played: number; // number of daily attempts today
+}
+
 export interface PlayerProfile {
   version: number; // = PROFILE_VERSION
   createdAt: number;
   xp: number;
   streak: { current: number; best: number; lastDayISO: string }; // "" if never
   concepts: Record<ConceptId, ConceptStat>;
+  badges: string[]; // unlocked achievement ids (see achievements.ts)
+  daily: DailyRecord;
 }
 
 export const PROFILE_VERSION = 1;
@@ -51,6 +60,8 @@ export function emptyProfile(now: number): PlayerProfile {
     xp: 0,
     streak: { current: 0, best: 0, lastDayISO: "" },
     concepts: emptyConcepts(),
+    badges: [],
+    daily: { dayISO: "", best: 0, played: 0 },
   };
 }
 
@@ -109,6 +120,18 @@ export function loadProfile(filePath: string, now: number): PlayerProfile {
       current: typeof candidate.streak.current === "number" ? candidate.streak.current : 0,
       best: typeof candidate.streak.best === "number" ? candidate.streak.best : 0,
       lastDayISO: typeof candidate.streak.lastDayISO === "string" ? candidate.streak.lastDayISO : "",
+    };
+  }
+
+  // Backfill gamification fields added after v1 shipped (forward-compat).
+  merged.badges = Array.isArray(candidate.badges)
+    ? candidate.badges.filter((b): b is string => typeof b === "string")
+    : [];
+  if (candidate.daily && typeof candidate.daily === "object") {
+    merged.daily = {
+      dayISO: typeof candidate.daily.dayISO === "string" ? candidate.daily.dayISO : "",
+      best: typeof candidate.daily.best === "number" ? candidate.daily.best : 0,
+      played: typeof candidate.daily.played === "number" ? candidate.daily.played : 0,
     };
   }
 

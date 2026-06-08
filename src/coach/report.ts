@@ -26,6 +26,7 @@ export interface SessionReport {
   accuracy: number; // 0..1 over the session
   avgMs: number;
   xpGained: number;
+  xpAfter: number; // total xp after the session, for the progress bar
   levelBefore: number;
   levelAfter: number;
   leveledUp: boolean;
@@ -108,6 +109,7 @@ export function buildSessionReport(args: {
     accuracy: total === 0 ? 0 : correct / total,
     avgMs: total === 0 ? 0 : totalMs / total,
     xpGained: xpAfter - xpBefore,
+    xpAfter,
     levelBefore,
     levelAfter,
     leveledUp: levelAfter > levelBefore,
