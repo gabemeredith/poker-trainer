@@ -34,11 +34,26 @@ describe("decision drill", () => {
       const needed = truth.bet / (truth.pot + 2 * truth.bet);
       expect(truth.needed).toBeCloseTo(needed, 10);
 
-      // Clear-decision margin invariant (resampling should have found a clear
-      // spot within the attempt cap; we assert it holds).
+      // Clear-decision margin invariant: the chosen bet size always leaves a
+      // clear call/fold.
       expect(Math.abs(truth.trueEquity - truth.needed)).toBeGreaterThanOrEqual(
         DECISION_MARGIN,
       );
     }
+  });
+
+  it("frames villain as a range read, not a shown hand", () => {
+    const { question } = buildDecisionQuestion(makeRng(1), 0.5);
+    expect(question.prompt).toMatch(/You read them for/);
+    expect(question.prompt).not.toMatch(/shows/);
+  });
+
+  it("produces both flop and turn spots across seeds", () => {
+    const streets = new Set<string>();
+    for (let seed = 1; seed <= 20; seed++) {
+      streets.add(buildDecisionQuestion(makeRng(seed), 0.5).truth.street);
+    }
+    expect(streets.has("flop")).toBe(true);
+    expect(streets.has("turn")).toBe(true);
   });
 });
