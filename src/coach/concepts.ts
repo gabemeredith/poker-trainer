@@ -1,0 +1,38 @@
+/**
+ * The four poker concepts the trainer drills. This module is pure metadata:
+ * no logic, no I/O — just stable ids and human-readable names/blurbs the UI
+ * can render and the rest of the coach core can key off of.
+ */
+
+export type ConceptId = "pot-odds" | "equity-outs" | "decision" | "preflop";
+
+export const CONCEPT_IDS: readonly ConceptId[] = ["pot-odds", "equity-outs", "decision", "preflop"];
+
+export interface ConceptMeta {
+  id: ConceptId;
+  name: string;
+  blurb: string;
+}
+
+export const CONCEPTS: Record<ConceptId, ConceptMeta> = {
+  "pot-odds": {
+    id: "pot-odds",
+    name: "Pot Odds",
+    blurb: "What equity do you need to call?",
+  },
+  "equity-outs": {
+    id: "equity-outs",
+    name: "Equity & Outs",
+    blurb: "Count outs, estimate equity from hand + board",
+  },
+  decision: {
+    id: "decision",
+    name: "Call / Fold Decisions",
+    blurb: "Combine pot odds and equity into a decision",
+  },
+  preflop: {
+    id: "preflop",
+    name: "Preflop Ranges",
+    blurb: "Position-aware open/call/fold",
+  },
+};
