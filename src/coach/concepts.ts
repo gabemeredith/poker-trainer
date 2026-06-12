@@ -12,7 +12,8 @@ export type ConceptId =
   | "bluff-catch"
   | "bluffing"
   | "implied-odds"
-  | "bet-sizing";
+  | "bet-sizing"
+  | "range-reading";
 
 export const CONCEPT_IDS: readonly ConceptId[] = [
   "pot-odds",
@@ -23,6 +24,7 @@ export const CONCEPT_IDS: readonly ConceptId[] = [
   "bluffing",
   "implied-odds",
   "bet-sizing",
+  "range-reading",
 ];
 
 export interface ConceptMeta {
@@ -71,5 +73,10 @@ export const CONCEPTS: Record<ConceptId, ConceptMeta> = {
     id: "bet-sizing",
     name: "Bet Sizing",
     blurb: "Pick the sizing that fits your hand and the board",
+  },
+  "range-reading": {
+    id: "range-reading",
+    name: "Range Reading",
+    blurb: "Read villain's range from their action — see it on the grid",
   },
 };
