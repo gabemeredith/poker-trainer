@@ -32,8 +32,21 @@ import {
   CONCEPT_IDS,
   type ConceptId,
 } from "./coach/concepts.js";
-import { isCorrect } from "./coach/drill.js";
+import {
+  applyPlacement,
+  completeLesson,
+  isCourseComplete,
+  isTodaysLessonDone,
+  nextLessonDay,
+} from "./coach/course.js";
+import {
+  LESSON_COUNT,
+  type LessonCheck,
+  lessonForDay,
+} from "./coach/curriculum.js";
+import { isCorrect, type Question, staticQuestion } from "./coach/drill.js";
 import { comboBonusXp, dailySeed } from "./coach/gamify.js";
+import { PLACEMENT_COUNT, PLACEMENT_QUESTIONS } from "./coach/placement.js";
 import {
   defaultProfilePath,
   emptyProfile,
@@ -48,6 +61,7 @@ import {
   type AnswerRecord,
 } from "./coach/report.js";
 import { REGISTRY } from "./drills/index.js";
+import { renderLesson, renderPlacementResult } from "./ui/lesson.js";
 import {
   renderBadges,
   renderComboMeter,
@@ -110,18 +124,15 @@ function cancelled(value: unknown): value is symbol {
 }
 
 /**
- * Run one question: render it, present choices, time the answer, record it, show
- * feedback. Returns the AnswerRecord, or null if the user cancelled.
+ * Ask one ready-made question: render it, present choices, time the answer,
+ * record it, show feedback. Used by every flow — adaptive sessions, the daily
+ * challenge, the course lessons, and the placement quiz — so scoring is
+ * identical everywhere. Returns the AnswerRecord, or null if cancelled.
  */
-async function runQuestion(
+async function askQuestion(
   profile: PlayerProfile,
-  concept: ConceptId,
-  rng: () => number,
-  fixedDifficulty?: number,
+  q: Question,
 ): Promise<{ record: AnswerRecord; xpGained: number } | null> {
-  const difficulty = fixedDifficulty ?? difficultyFor(profile, concept);
-  const q = REGISTRY[concept].generate({ rng, difficulty });
-
   console.log("");
   console.log(q.prompt);
   console.log("");
@@ -139,7 +150,7 @@ async function runQuestion(
   const chosenIndex = choice as number;
 
   const correct = isCorrect(q, chosenIndex);
-  const { xpGained } = recordAnswer(profile, concept, correct, ms, Date.now());
+  const { xpGained } = recordAnswer(profile, q.concept, correct, ms, Date.now());
 
   if (correct) {
     console.log(pc.green(pc.bold("✓ Correct!")));
@@ -148,7 +159,40 @@ async function runQuestion(
   }
   console.log(q.explain(chosenIndex));
 
-  return { record: { concept, correct, ms }, xpGained };
+  return { record: { concept: q.concept, correct, ms }, xpGained };
+}
+
+/**
+ * Generate one question for `concept` (at the adaptive or a fixed difficulty),
+ * then ask it. Thin wrapper over askQuestion for the practice/session flows.
+ */
+async function runQuestion(
+  profile: PlayerProfile,
+  concept: ConceptId,
+  rng: () => number,
+  fixedDifficulty?: number,
+): Promise<{ record: AnswerRecord; xpGained: number } | null> {
+  const difficulty = fixedDifficulty ?? difficultyFor(profile, concept);
+  const q = REGISTRY[concept].generate({ rng, difficulty });
+  return askQuestion(profile, q);
+}
+
+/** Turn a lesson check into a ready Question — generate a drill or build a static quiz. */
+function checkToQuestion(
+  check: LessonCheck,
+  rng: () => number,
+  difficulty: number,
+): Question {
+  if (check.kind === "drill") {
+    return REGISTRY[check.concept].generate({ rng, difficulty });
+  }
+  return staticQuestion({
+    concept: check.concept,
+    prompt: check.prompt,
+    choices: check.choices,
+    correctIndex: check.correctIndex,
+    explain: check.explain,
+  });
 }
 
 /**
@@ -316,6 +360,201 @@ async function dailyChallenge(
   finishSession(profile, path, answers, xpBefore);
 }
 
+// --- daily course ----------------------------------------------------------
+
+/** Dynamic label for the "Daily lesson" menu item, reflecting course state. */
+function lessonMenuLabel(profile: PlayerProfile, now: number): string {
+  const c = profile.course;
+  if (!c.placementDone) return "Daily lesson 📚 (start here)";
+  if (isCourseComplete(c)) return "Daily lesson 📚 (complete 🎉 — review)";
+  if (isTodaysLessonDone(c, todayISO(now))) {
+    return "Daily lesson 📚 (done today — review)";
+  }
+  return `Daily lesson 📚 (Day ${nextLessonDay(c)}/${LESSON_COUNT})`;
+}
+
+/**
+ * Run a list of lesson checks via askQuestion, returning the answer records.
+ * Stops early (and the caller can detect it) if the user cancels mid-way.
+ */
+async function runChecks(
+  profile: PlayerProfile,
+  checks: readonly LessonCheck[],
+  rng: () => number,
+  difficulty: number,
+): Promise<AnswerRecord[]> {
+  const answers: AnswerRecord[] = [];
+  for (let i = 0; i < checks.length; i++) {
+    console.log(pc.dim(`\n── Check ${i + 1} of ${checks.length} ──`));
+    const q = checkToQuestion(checks[i]!, rng, difficulty);
+    const res = await askQuestion(profile, q);
+    if (res === null) break; // cancelled
+    answers.push(res.record);
+  }
+  return answers;
+}
+
+/**
+ * The placement quiz. Offers to take it (calibrate + skip ahead) or skip
+ * straight to Day 1. Returns true if the player is now placed, false if they
+ * cancelled out entirely. Mutates + saves `profile`.
+ */
+async function runPlacement(
+  profile: PlayerProfile,
+  path: string,
+  now: number,
+): Promise<boolean> {
+  const choice = await select({
+    message: "Take a quick placement quiz to skip ahead, or start from Day 1?",
+    options: [
+      { value: "take", label: `Take placement quiz (${PLACEMENT_COUNT} questions)` },
+      { value: "skip", label: "Skip — start from Day 1" },
+    ],
+  });
+  if (cancelled(choice)) {
+    cancel("Cancelled.");
+    return false;
+  }
+
+  if (choice === "skip") {
+    profile.course.placementDone = true;
+    saveProfile(path, profile);
+    console.log(pc.dim("\nStarting from Day 1 at the default difficulty."));
+    return true;
+  }
+
+  console.log(pc.bold(`\n📋 Placement quiz — ${PLACEMENT_COUNT} questions`));
+  let correct = 0;
+  for (let i = 0; i < PLACEMENT_QUESTIONS.length; i++) {
+    console.log(pc.dim(`\n── Question ${i + 1} of ${PLACEMENT_COUNT} ──`));
+    const res = await askQuestion(profile, PLACEMENT_QUESTIONS[i]!);
+    if (res === null) return false; // cancelled mid-quiz: don't place yet
+    if (res.record.correct) correct += 1;
+  }
+
+  applyPlacement(profile.course, correct, todayISO(now));
+  saveProfile(path, profile);
+
+  const startDay = nextLessonDay(profile.course);
+  const startLesson = lessonForDay(startDay);
+  console.log("");
+  console.log(
+    renderPlacementResult(correct, PLACEMENT_COUNT, startDay, startLesson?.title ?? ""),
+  );
+  return true;
+}
+
+/** Offer to review a past lesson; no-op if the player declines. */
+async function offerReview(
+  profile: PlayerProfile,
+  path: string,
+  rng: () => number,
+): Promise<void> {
+  if (profile.course.highestCompleted === 0) return;
+  const go = await confirm({ message: "Review a past lesson?", initialValue: false });
+  if (cancelled(go) || go !== true) return;
+  await reviewLessons(profile, path, rng);
+}
+
+/** Pick any completed lesson to re-read, with an optional re-try of its checks. */
+async function reviewLessons(
+  profile: PlayerProfile,
+  path: string,
+  rng: () => number,
+): Promise<void> {
+  const done = profile.course.highestCompleted;
+  if (done === 0) {
+    console.log(pc.dim("\nNo lessons to review yet — learn today's lesson first."));
+    return;
+  }
+  const options = [];
+  for (let d = 1; d <= done; d++) {
+    const l = lessonForDay(d)!;
+    options.push({ value: d, label: `Day ${d}: ${l.title}`, hint: l.block });
+  }
+  const pick = await select({ message: "Review which lesson?", options });
+  if (cancelled(pick)) {
+    cancel("Cancelled.");
+    return;
+  }
+  const lesson = lessonForDay(pick as number)!;
+  console.log("");
+  console.log(renderLesson(lesson, true));
+
+  const redo = await confirm({ message: "Re-try this lesson's checks?", initialValue: false });
+  if (cancelled(redo) || redo !== true) return;
+
+  const xpBefore = profile.xp;
+  const answers = await runChecks(profile, lesson.checks, rng, profile.course.baseDifficulty);
+  finishSession(profile, path, answers, xpBefore);
+}
+
+/**
+ * The headline feature: take placement if needed, then learn today's one new
+ * lesson (read + 2–3 checks) and advance the course — or, if today's lesson is
+ * already done or the course is complete, show that and offer review.
+ */
+async function dailyLesson(
+  profile: PlayerProfile,
+  path: string,
+  rng: () => number,
+  now: number,
+): Promise<void> {
+  const course = profile.course;
+
+  if (!course.placementDone) {
+    const placed = await runPlacement(profile, path, now);
+    if (!placed) return;
+  }
+
+  if (isCourseComplete(course)) {
+    console.log(pc.bold(pc.green("\n🎉 Course complete — you've finished all 40 lessons!")));
+    await offerReview(profile, path, rng);
+    return;
+  }
+
+  if (isTodaysLessonDone(course, todayISO(now))) {
+    const nextDay = nextLessonDay(course);
+    const next = lessonForDay(nextDay);
+    console.log(
+      `\n${pc.green("✓ You've already learned today's lesson.")} ` +
+        (next
+          ? `Come back tomorrow for Day ${nextDay}: "${next.title}".`
+          : "You've reached the final lesson — come back tomorrow!"),
+    );
+    await offerReview(profile, path, rng);
+    return;
+  }
+
+  const day = nextLessonDay(course);
+  const lesson = lessonForDay(day)!;
+  console.log("");
+  console.log(renderLesson(lesson));
+
+  const ready = await confirm({ message: "Ready for today's quick check?", initialValue: true });
+  if (cancelled(ready)) {
+    cancel("Cancelled.");
+    return;
+  }
+  if (ready !== true) {
+    console.log(pc.dim("No problem — come back to finish the check when you're ready."));
+    return;
+  }
+
+  const xpBefore = profile.xp;
+  const answers = await runChecks(profile, lesson.checks, rng, course.baseDifficulty);
+
+  // Only advance the course if every check was answered (not cancelled mid-way).
+  if (answers.length === lesson.checks.length) {
+    completeLesson(course, now);
+    console.log(
+      `\n${pc.cyan(pc.bold(`Lesson complete — Day ${day}/${LESSON_COUNT}.`))} ` +
+        pc.dim(`Course streak: ${course.streak.current}.`),
+    );
+  }
+  finishSession(profile, path, answers, xpBefore);
+}
+
 async function resetProgress(path: string): Promise<PlayerProfile | null> {
   const ok = await confirm({
     message: "Really erase all progress? This cannot be undone.",
@@ -347,6 +586,7 @@ async function interactive(): Promise<void> {
     const action = await select({
       message: "What would you like to do?",
       options: [
+        { value: "lesson", label: lessonMenuLabel(profile, Date.now()) },
         { value: "quick", label: "Quick session (adaptive)" },
         { value: "daily", label: "Daily challenge 📅" },
         { value: "practice", label: "Practice one concept" },
@@ -364,6 +604,9 @@ async function interactive(): Promise<void> {
     }
 
     switch (action) {
+      case "lesson":
+        await dailyLesson(profile, path, rng, Date.now());
+        break;
       case "quick":
         await quickSession(profile, path, rng);
         break;

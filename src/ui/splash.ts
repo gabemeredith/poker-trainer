@@ -112,6 +112,7 @@ export function renderSplash(status?: SplashStatus): string {
   push();
 
   push(rule("THE MENU"));
+  push(`${PAD}${pc.cyan("Daily lesson")}    learn one new concept a day, beginner → intermediate 📚`);
   push(`${PAD}${pc.cyan("Quick session")}   adaptive mix across all concepts ${pc.dim("(recommended)")}`);
   push(`${PAD}${pc.cyan("Practice")}        drill a single concept`);
   push(`${PAD}${pc.cyan("View stats")}      your numbers so far`);

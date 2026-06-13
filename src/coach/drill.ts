@@ -41,3 +41,28 @@ export type DrillRegistry = Record<ConceptId, Drill>;
 export function isCorrect(q: Question, chosenIndex: number): boolean {
   return chosenIndex === q.correctIndex;
 }
+
+/** Fields for a fixed (non-generated) multiple-choice question. */
+export interface StaticQuestionSpec {
+  concept: ConceptId;
+  prompt: string;
+  choices: readonly string[];
+  correctIndex: number;
+  /** Shown after answering. The same text regardless of the choice made. */
+  explain: string;
+}
+
+/**
+ * Build a `Question` from a fixed spec — used by the placement quiz and by
+ * lessons' static comprehension checks so they run through the same ask/score
+ * path as generated drills.
+ */
+export function staticQuestion(spec: StaticQuestionSpec): Question {
+  return {
+    concept: spec.concept,
+    prompt: spec.prompt,
+    choices: spec.choices.map((label) => ({ label })),
+    correctIndex: spec.correctIndex,
+    explain: () => spec.explain,
+  };
+}

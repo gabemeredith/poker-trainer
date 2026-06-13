@@ -181,6 +181,35 @@ describe("loadProfile resilience", () => {
     // preserved existing stat
     expect(loaded.concepts["pot-odds"].attempts).toBe(1);
   });
+
+  it("backfills course progress for a legacy profile without a course field", () => {
+    const fp = tmpPath("legacy-course.json");
+    const p = emptyProfile(DAY1) as PlayerProfile & { course?: unknown };
+    delete p.course; // simulate a profile saved before the course shipped
+    fs.writeFileSync(fp, JSON.stringify(p), "utf8");
+    const loaded = loadProfile(fp, DAY4);
+    expect(loaded.course).toEqual({
+      placementDone: false,
+      baseDifficulty: 0.4,
+      highestCompleted: 0,
+      lastLessonDayISO: "",
+      streak: { current: 0, best: 0 },
+    });
+  });
+
+  it("preserves stored course progress on load", () => {
+    const fp = tmpPath("course-rt.json");
+    const p = emptyProfile(DAY1);
+    p.course = {
+      placementDone: true,
+      baseDifficulty: 0.6,
+      highestCompleted: 13,
+      lastLessonDayISO: "2024-01-10",
+      streak: { current: 3, best: 5 },
+    };
+    saveProfile(fp, p);
+    expect(loadProfile(fp, DAY4).course).toEqual(p.course);
+  });
 });
 
 describe("level thresholds", () => {
