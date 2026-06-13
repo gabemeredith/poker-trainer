@@ -9,6 +9,7 @@ import pc from "picocolors";
 import { type Card, cardLabel } from "../cards/card.js";
 import { BADGES, type Badge } from "../coach/achievements.js";
 import { CONCEPTS, CONCEPT_IDS, type ConceptId } from "../coach/concepts.js";
+import { lessonForDay } from "../coach/curriculum.js";
 import { comboMultiplier, nextComboThreshold } from "../coach/gamify.js";
 import {
   accuracy,
@@ -17,6 +18,7 @@ import {
   type PlayerProfile,
 } from "../coach/profile.js";
 import type { SessionReport } from "../coach/report.js";
+import { renderCourseProgress } from "./lesson.js";
 
 /** XP at which level L begins: 50·(L−1)². */
 function levelFloor(l: number): number {
@@ -137,6 +139,10 @@ export function renderStats(profile: PlayerProfile): string {
   lines.push(
     `${pc.bold("Daily streak")} ${profile.streak.current} (best ${profile.streak.best})  ${pc.dim("·")}  ${pc.bold("Badges")} ${profile.badges.length}/${BADGES.length}`,
   );
+
+  lines.push("");
+  const nextLesson = lessonForDay(profile.course.highestCompleted + 1);
+  lines.push(renderCourseProgress(profile, nextLesson?.title ?? null));
   return lines.join("\n");
 }
 

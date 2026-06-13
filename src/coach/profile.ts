@@ -27,6 +27,18 @@ export interface DailyRecord {
   played: number; // number of daily attempts today
 }
 
+/**
+ * Progress through the guided daily course (see curriculum.ts / course.ts).
+ * One new lesson per calendar day; past lessons stay re-reviewable.
+ */
+export interface CourseProgress {
+  placementDone: boolean; // has the player taken the placement quiz?
+  baseDifficulty: number; // 0..1, set by placement; drives lesson drill-checks
+  highestCompleted: number; // 0..LESSON_COUNT; lessons 1..n are done & reviewable
+  lastLessonDayISO: string; // "" if never; gates one-new-lesson-per-day
+  streak: { current: number; best: number }; // course (habit) streak
+}
+
 export interface PlayerProfile {
   version: number; // = PROFILE_VERSION
   createdAt: number;
@@ -35,6 +47,7 @@ export interface PlayerProfile {
   concepts: Record<ConceptId, ConceptStat>;
   badges: string[]; // unlocked achievement ids (see achievements.ts)
   daily: DailyRecord;
+  course: CourseProgress;
 }
 
 export const PROFILE_VERSION = 1;
@@ -62,6 +75,13 @@ export function emptyProfile(now: number): PlayerProfile {
     concepts: emptyConcepts(),
     badges: [],
     daily: { dayISO: "", best: 0, played: 0 },
+    course: {
+      placementDone: false,
+      baseDifficulty: 0.4,
+      highestCompleted: 0,
+      lastLessonDayISO: "",
+      streak: { current: 0, best: 0 },
+    },
   };
 }
 
@@ -71,12 +91,12 @@ export function defaultProfilePath(): string {
 }
 
 /** UTC calendar day as "YYYY-MM-DD". */
-function dayISO(epochMs: number): string {
+export function dayISO(epochMs: number): string {
   return new Date(epochMs).toISOString().slice(0, 10);
 }
 
 /** Day string for the calendar day before `dayStr` ("YYYY-MM-DD"). */
-function previousDayISO(dayStr: string): string {
+export function previousDayISO(dayStr: string): string {
   const ms = Date.parse(`${dayStr}T00:00:00.000Z`);
   return dayISO(ms - 24 * 60 * 60 * 1000);
 }
@@ -132,6 +152,19 @@ export function loadProfile(filePath: string, now: number): PlayerProfile {
       dayISO: typeof candidate.daily.dayISO === "string" ? candidate.daily.dayISO : "",
       best: typeof candidate.daily.best === "number" ? candidate.daily.best : 0,
       played: typeof candidate.daily.played === "number" ? candidate.daily.played : 0,
+    };
+  }
+  if (candidate.course && typeof candidate.course === "object") {
+    const c = candidate.course;
+    merged.course = {
+      placementDone: typeof c.placementDone === "boolean" ? c.placementDone : false,
+      baseDifficulty: typeof c.baseDifficulty === "number" ? c.baseDifficulty : 0.4,
+      highestCompleted: typeof c.highestCompleted === "number" ? c.highestCompleted : 0,
+      lastLessonDayISO: typeof c.lastLessonDayISO === "string" ? c.lastLessonDayISO : "",
+      streak: {
+        current: typeof c.streak?.current === "number" ? c.streak.current : 0,
+        best: typeof c.streak?.best === "number" ? c.streak.best : 0,
+      },
     };
   }
 
