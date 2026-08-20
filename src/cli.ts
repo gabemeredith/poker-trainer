@@ -16,12 +16,41 @@ import {
   confirm,
   intro,
   isCancel,
+  multiselect,
   outro,
   select,
 } from "@clack/prompts";
 import pc from "picocolors";
 
-import { makeRng } from "./cards/card.js";
+import { cardLabel, makeRng } from "./cards/card.js";
+import {
+  appendAttempt,
+  defaultAttemptsPath,
+  loadAttempts,
+} from "./coach/attempts.js";
+import {
+  DEFAULT_SESSION,
+  describeSession,
+  parseSessionSpec,
+  type SessionSegment,
+} from "./coach/session.js";
+import { buildHandBucketsQuestion } from "./drills/handBuckets.js";
+import { handNotation } from "./drills/notation.js";
+import {
+  buildWhoCallsSpot,
+  classGroups,
+  gradeWhoCalls,
+  renderWhoCallsPanel,
+} from "./drills/whoCalls.js";
+import {
+  boardTextureTags,
+  heroHandClass,
+  spotId as riverSpotId,
+} from "./poker/river.js";
+import { countdown } from "./ui/countdown.js";
+import { renderRangeGrid } from "./ui/grid.js";
+import { renderAttemptStats } from "./ui/heatmap.js";
+import { timedSelect } from "./ui/timedSelect.js";
 import { checkBadges } from "./coach/achievements.js";
 import {
   chooseConcept,
@@ -124,6 +153,32 @@ function cancelled(value: unknown): value is symbol {
 }
 
 /**
+ * Persist one rep to the attempts log (the analytics substrate behind the
+ * heatmap, focus-of-the-week, and future spaced repetition). Logging must
+ * never break a session, so failures are swallowed.
+ */
+function logAttempt(
+  concept: string,
+  correct: boolean,
+  ms: number,
+  spotId?: string,
+  tags?: readonly string[],
+): void {
+  try {
+    appendAttempt(defaultAttemptsPath(), {
+      at: Date.now(),
+      concept,
+      correct,
+      ms,
+      ...(spotId ? { spotId } : {}),
+      ...(tags && tags.length > 0 ? { tags: [...tags] } : {}),
+    });
+  } catch {
+    // best-effort only
+  }
+}
+
+/**
  * Ask one ready-made question: render it, present choices, time the answer,
  * record it, show feedback. Used by every flow — adaptive sessions, the daily
  * challenge, the course lessons, and the placement quiz — so scoring is
@@ -151,6 +206,7 @@ async function askQuestion(
 
   const correct = isCorrect(q, chosenIndex);
   const { xpGained } = recordAnswer(profile, q.concept, correct, ms, Date.now());
+  logAttempt(q.concept, correct, ms, q.spotId, q.tags);
 
   if (correct) {
     console.log(pc.green(pc.bold("✓ Correct!")));
@@ -358,6 +414,192 @@ async function dailyChallenge(
     );
   }
   finishSession(profile, path, answers, xpBefore);
+}
+
+// --- timed session + focused reps ------------------------------------------
+
+/** Bucket reps give you this long per spot; no answer counts as a miss. */
+const BUCKET_TIMER_MS = 5000;
+
+/**
+ * The session runner: chain drills as (concept, minutes) blocks with a
+ * 3-second countdown between them. No menus, no config, just reps until each
+ * block's clock runs out. This is the difference between "I have drills" and
+ * "I have a session".
+ */
+async function runTimedSession(
+  profile: PlayerProfile,
+  path: string,
+  rng: () => number,
+  segments: readonly SessionSegment[],
+): Promise<void> {
+  console.log("");
+  console.log(pc.bold(`⏱ Timed session: ${describeSession(segments)}`));
+  const xpBefore = profile.xp;
+  const answers: AnswerRecord[] = [];
+  for (const seg of segments) {
+    await countdown(3, `\n${CONCEPTS[seg.concept].name} for ${seg.minutes}m. Ready?`);
+    const end = Date.now() + seg.minutes * 60_000;
+    while (Date.now() < end) {
+      const result = await runQuestion(profile, seg.concept, rng);
+      if (result === null) {
+        // Cancelled mid-block: keep what was answered and stop the session.
+        finishSession(profile, path, answers, xpBefore);
+        return;
+      }
+      answers.push(result.record);
+    }
+  }
+  finishSession(profile, path, answers, xpBefore);
+}
+
+/**
+ * Drill A, dedicated mode: three-bucket classification against a 5-second
+ * clock. The timer is the point: the goal is a reflex, not deliberation, so
+ * letting it expire auto-submits a miss.
+ */
+async function bucketReps(
+  profile: PlayerProfile,
+  path: string,
+  rng: () => number,
+): Promise<void> {
+  const sizeChoice = await select({
+    message: "How many reps?",
+    options: [
+      { value: 10, label: "10 (warm-up)" },
+      { value: 25, label: "25" },
+      { value: 50, label: "50 (grind)" },
+    ],
+  });
+  if (cancelled(sizeChoice)) {
+    cancel("Cancelled.");
+    return;
+  }
+  const count = sizeChoice as number;
+  console.log(pc.dim(`\n${BUCKET_TIMER_MS / 1000} seconds per spot. No answer counts as a miss.`));
+
+  const xpBefore = profile.xp;
+  const answers: AnswerRecord[] = [];
+  const difficulty = difficultyFor(profile, "hand-buckets");
+  for (let i = 0; i < count; i++) {
+    const { question: q } = buildHandBucketsQuestion(rng, difficulty);
+    console.log(pc.dim(`\n── Rep ${i + 1} of ${count} ──`));
+    console.log("");
+    console.log(q.prompt);
+    console.log("");
+
+    const start = Date.now();
+    const idx = await timedSelect(
+      "Your read:",
+      q.choices.map((c) => ({ label: c.label })),
+      BUCKET_TIMER_MS,
+    );
+    const ms = Math.min(Date.now() - start, BUCKET_TIMER_MS);
+
+    const correct = idx !== null && isCorrect(q, idx);
+    recordAnswer(profile, q.concept, correct, ms, Date.now());
+    logAttempt(q.concept, correct, ms, q.spotId, q.tags);
+    answers.push({ concept: q.concept, correct, ms });
+
+    if (idx === null) {
+      console.log(pc.red(pc.bold("⏱ Time's up, that counts as a miss.")));
+      console.log(q.explain(q.choices.length)); // out-of-range index = "no pick"
+    } else if (correct) {
+      console.log(pc.green(pc.bold("✓ Correct!")));
+      console.log(q.explain(idx));
+    } else {
+      console.log(pc.red(pc.bold("✗ Incorrect.")));
+      console.log(q.explain(idx));
+    }
+  }
+  finishSession(profile, path, answers, xpBefore);
+}
+
+/**
+ * Drill B, dedicated mode: freeze a river node, show villain's range on the
+ * 13x13 grid, and have the player build the calling range themselves, then
+ * commit to bet or check. Graded on two axes that are never averaged: how
+ * close the partition is to the model's, and whether the action is consistent
+ * with the range the player themselves built. "Correct" (for XP and the
+ * attempts log) is the consistency axis; building the right range and betting
+ * anyway is the exact leak this drill exists to catch.
+ */
+async function whoCallsBuilder(
+  profile: PlayerProfile,
+  path: string,
+  rng: () => number,
+): Promise<void> {
+  let again = true;
+  while (again) {
+    const difficulty = difficultyFor(profile, "who-calls");
+    const spot = buildWhoCallsSpot(rng, difficulty);
+    const codes = new Set(spot.range.map((c) => handNotation(c[0]!, c[1]!)));
+
+    console.log("");
+    console.log(pc.bold("Who calls?"));
+    console.log(
+      `Board: ${spot.board.map(cardLabel).join(" ")}   You hold: ${spot.hero
+        .map(cardLabel)
+        .join(" ")}`,
+    );
+    console.log(
+      `Pot ${pc.cyan(`$${spot.pot}`)}. You are deciding whether to bet ${pc.cyan(
+        `$${spot.bet}`,
+      )}.`,
+    );
+    console.log(pc.dim(`Villain read: ${spot.archetypeLabel} (${spot.range.length} combos).`));
+    console.log("");
+    console.log(renderRangeGrid(codes, { title: "Villain's range on this river:" }));
+    console.log("");
+
+    const groups = classGroups(spot);
+    const start = Date.now();
+    const picked = await multiselect({
+      message: `Which of these call a $${spot.bet} bet? (space toggles, enter locks in)`,
+      options: groups.map((g, i) => ({
+        value: i,
+        label: `${g.label} (${g.combos.length} combos)`,
+      })),
+      required: false,
+    });
+    if (cancelled(picked)) {
+      cancel("Cancelled.");
+      return;
+    }
+    const userCall = (picked as number[]).flatMap((i) => groups[i]!.combos);
+
+    const act = await select({
+      message: "And your action?",
+      options: [
+        { value: "bet", label: `Bet $${spot.bet}` },
+        { value: "check", label: "Check" },
+      ],
+    });
+    if (cancelled(act)) {
+      cancel("Cancelled.");
+      return;
+    }
+    const ms = Date.now() - start;
+    const action = act as "bet" | "check";
+
+    const report = gradeWhoCalls(spot, userCall, action);
+    console.log("");
+    console.log(renderWhoCallsPanel(report, spot.pot, spot.bet, action));
+
+    const correct = report.consistent;
+    recordAnswer(profile, "who-calls", correct, ms, Date.now());
+    logAttempt(
+      "who-calls",
+      correct,
+      ms,
+      riverSpotId(spot.hero, spot.board),
+      [...boardTextureTags(spot.board), heroHandClass(spot.hero, spot.board)],
+    );
+    saveProfile(path, profile);
+
+    const more = await confirm({ message: "Another spot?", initialValue: true });
+    again = more === true;
+  }
 }
 
 // --- daily course ----------------------------------------------------------
@@ -588,8 +830,11 @@ async function interactive(): Promise<void> {
       options: [
         { value: "lesson", label: lessonMenuLabel(profile, Date.now()) },
         { value: "quick", label: "Quick session (adaptive)" },
+        { value: "session", label: "Timed session ⏱ (chained drills, no menus)" },
         { value: "daily", label: "Daily challenge 📅" },
         { value: "practice", label: "Practice one concept" },
+        { value: "buckets", label: "Bucket reps 🪣 (value/bluff/showdown/give up, 5s clock)" },
+        { value: "whocalls", label: "Who calls? 🎯 (build the calling range)" },
         { value: "stats", label: "View stats" },
         { value: "badges", label: "Achievements 🏆" },
         { value: "help", label: "How it works" },
@@ -610,15 +855,26 @@ async function interactive(): Promise<void> {
       case "quick":
         await quickSession(profile, path, rng);
         break;
+      case "session":
+        await runTimedSession(profile, path, rng, DEFAULT_SESSION);
+        break;
       case "daily":
         await dailyChallenge(profile, path, Date.now());
         break;
       case "practice":
         await practiceConcept(profile, path, rng);
         break;
+      case "buckets":
+        await bucketReps(profile, path, rng);
+        break;
+      case "whocalls":
+        await whoCallsBuilder(profile, path, rng);
+        break;
       case "stats":
         console.log("");
         console.log(renderStats(profile));
+        console.log("");
+        console.log(renderAttemptStats(loadAttempts(defaultAttemptsPath()), Date.now()));
         break;
       case "badges":
         console.log("");
@@ -650,6 +906,20 @@ async function main(): Promise<void> {
   }
   if (argv.includes("--demo")) {
     runDemo();
+    process.exit(0);
+  }
+  // `--session "pot-odds:3,hand-buckets:5"` runs one timed session and exits;
+  // with no spec it runs the default session. Straight to reps, no menus.
+  const sessionIdx = argv.indexOf("--session");
+  if (sessionIdx !== -1) {
+    const spec = argv[sessionIdx + 1];
+    const segments = spec ? parseSessionSpec(spec) : DEFAULT_SESSION;
+    const path = defaultProfilePath();
+    const profile = loadProfile(path, Date.now());
+    const rng = makeRng(Date.now() % 2 ** 31);
+    intro(APP_NAME);
+    await runTimedSession(profile, path, rng, segments);
+    outro(`Session done. Level ${level(profile.xp)} · ${profile.xp} XP.`);
     process.exit(0);
   }
   await interactive();
