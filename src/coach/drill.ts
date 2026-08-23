@@ -21,6 +21,10 @@ export interface Question {
   readonly correctIndex: number;
   /** Feedback shown after answering, given what the player chose. Should teach the "why". */
   explain(chosenIndex: number): string;
+  /** Stable id of the generated spot (e.g. derived from the cards), for the attempts log. */
+  readonly spotId?: string;
+  /** Analytics tags (board texture, hand class, ...) attached to the attempts log. */
+  readonly tags?: readonly string[];
 }
 
 export interface DrillContext {

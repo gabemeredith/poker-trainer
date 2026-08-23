@@ -13,7 +13,10 @@ export type ConceptId =
   | "bluffing"
   | "implied-odds"
   | "bet-sizing"
-  | "range-reading";
+  | "range-reading"
+  | "hand-buckets"
+  | "who-calls"
+  | "blockers";
 
 export const CONCEPT_IDS: readonly ConceptId[] = [
   "pot-odds",
@@ -25,6 +28,9 @@ export const CONCEPT_IDS: readonly ConceptId[] = [
   "implied-odds",
   "bet-sizing",
   "range-reading",
+  "hand-buckets",
+  "who-calls",
+  "blockers",
 ];
 
 export interface ConceptMeta {
@@ -78,5 +84,20 @@ export const CONCEPTS: Record<ConceptId, ConceptMeta> = {
     id: "range-reading",
     name: "Range Reading",
     blurb: "Read villain's range from their action — see it on the grid",
+  },
+  "hand-buckets": {
+    id: "hand-buckets",
+    name: "Hand Buckets",
+    blurb: "Snap-classify the river: value, bluff, showdown value, or give up",
+  },
+  "who-calls": {
+    id: "who-calls",
+    name: "Who Calls?",
+    blurb: "Partition villain's range into calls vs folds, then bet or check",
+  },
+  blockers: {
+    id: "blockers",
+    name: "Blockers",
+    blurb: "Pick the best bluff by what your cards remove from the calling range",
   },
 };
